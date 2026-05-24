@@ -1,12 +1,11 @@
+import time
 from datetime import datetime, timezone
 from bson import ObjectId
 from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from database import get_db
 from auth import get_current_user
-from routes.rag import get_vectorstore
-from langchain_classic.chains import RetrievalQA
-from langchain_ollama import OllamaLLM
+from routes.rag import run_rag_query
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -87,32 +86,35 @@ def send_message(session_id: str, req: SendMessageRequest, user: dict = Depends(
     }
     db.messages.insert_one(user_msg)
 
+    start = time.time()
     try:
-        llm = OllamaLLM(model="llama3.2", base_url="http://localhost:11434")
-        qa = RetrievalQA.from_chain_type(
-            llm=llm,
-            retriever=get_vectorstore().as_retriever(search_kwargs={"k": 3})
-        )
-        response = qa.invoke({"query": req.content})
-        answer = response["result"]
+        print(f"\n[CHAT] Session: {session_id}")
+        answer = run_rag_query(req.content, session_id=session_id)
+        elapsed = round(time.time() - start, 2)
+        print(f"\n[OLLAMA] Response ({elapsed}s): {answer[:400]}")
+        print("="*60 + "\n")
     except Exception as e:
+        elapsed = round(time.time() - start, 2)
+        print(f"[ERROR] ({elapsed}s) {e}")
         answer = f"Sorry, I couldn't process your request. Error: {str(e)}"
 
+    assistant_now = datetime.now(timezone.utc)
     assistant_msg = {
         "session_id": session_id,
         "role": "assistant",
         "content": answer,
-        "timestamp": datetime.now(timezone.utc),
+        "timestamp": assistant_now,
     }
     db.messages.insert_one(assistant_msg)
 
     title = req.content[:50] + ("..." if len(req.content) > 50 else "")
     db.chat_sessions.update_one(
         {"_id": ObjectId(session_id)},
-        {"$set": {"title": title, "updated_at": datetime.now(timezone.utc)}}
+        {"$set": {"title": title, "updated_at": assistant_now}}
     )
 
     return {
-        "user_message": {"id": str(user_msg["_id"]), "role": "user", "content": req.content},
-        "assistant_message": {"id": str(assistant_msg["_id"]), "role": "assistant", "content": answer},
+        "user_message": {"id": str(user_msg["_id"]), "role": "user", "content": req.content, "timestamp": now.isoformat()},
+        "assistant_message": {"id": str(assistant_msg["_id"]), "role": "assistant", "content": answer, "timestamp": assistant_now.isoformat()},
+        "response_time_seconds": elapsed,
     }

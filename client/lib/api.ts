@@ -49,6 +49,34 @@ export const api = {
       method: "POST",
       body: JSON.stringify({ content }),
     }),
+
+  getDocumentCount: () => request("/documents/count"),
+
+  getDocuments: (sessionId?: string) => {
+    let path = "/documents";
+    if (sessionId) path += `?session_id=${sessionId}`;
+    return request(path);
+  },
+
+  getDocumentContent: (id: string) => request(`/documents/${id}/content`),
+
+  uploadDocument: (file: File, sessionId?: string) => {
+    const formData = new FormData();
+    formData.append("file", file);
+    if (sessionId) formData.append("session_id", sessionId);
+    const token = getToken();
+    return fetch(`${API_URL}/ingest`, {
+      method: "POST",
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      body: formData,
+    }).then(async (res) => {
+      if (!res.ok) {
+        const err = await res.json().catch(() => ({ detail: res.statusText }));
+        throw new Error(err.detail || "Upload failed");
+      }
+      return res.json();
+    });
+  },
 };
 
 export function setToken(token: string) {

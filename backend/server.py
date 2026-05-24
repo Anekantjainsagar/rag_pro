@@ -1,6 +1,11 @@
 from dotenv import load_dotenv
 load_dotenv()
 
+import os
+print(f"[LANGSMITH] TRACING_V2={os.getenv('LANGCHAIN_TRACING_V2')}")
+print(f"[LANGSMITH] PROJECT={os.getenv('LANGCHAIN_PROJECT')}")
+print(f"[LANGSMITH] API_KEY={'set' if os.getenv('LANGCHAIN_API_KEY') else 'MISSING'}")
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 import uvicorn
