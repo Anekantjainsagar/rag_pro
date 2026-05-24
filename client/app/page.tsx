@@ -60,7 +60,10 @@ export default function Home() {
   const fetchMessages = useCallback(async (sessionId: string) => {
     try {
       const data = await api.getMessages(sessionId);
-      setMessages(data.messages);
+      setMessages(data.messages.map((m: any) => ({
+        ...m,
+        response_time: m.response_time_seconds,
+      })));
     } catch {
       setMessages([]);
     }
@@ -395,14 +398,6 @@ export default function Home() {
           {!activeSessionId ? (
             <span className="text-sm text-[var(--muted)]">Select a chat or start a new one</span>
           ) : null}
-          {viewingDoc && (
-            <button
-              onClick={() => { setViewingDoc(null); setDocPages([]); setDocPage(0); }}
-              className="ml-auto text-xs text-[var(--muted)] hover:text-[var(--foreground)] transition-colors"
-            >
-              ✕ Close document
-            </button>
-          )}
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto bg-[var(--surface)] m-3 rounded-xl border border-[var(--border)]">
@@ -456,15 +451,15 @@ export default function Home() {
                 <div
                   className={`inline-block max-w-[75%] rounded-2xl px-4 py-2.5 text-sm leading-relaxed whitespace-pre-wrap ${
                     m.role === "user"
-                      ? "bg-white text-black rounded-br-md"
+                      ? "bg-white text-black rounded-br-md border border-gray-300"
                       : "bg-[var(--background)] text-[var(--foreground)] rounded-bl-md border border-[var(--border)]"
                   }`}
                 >
                   {m.content}
-                  <div className={`mt-1.5 text-[10px] ${m.role === "user" ? "text-gray-400" : "text-[var(--muted)]"}`}>
-                    {m.timestamp && new Date(m.timestamp).toLocaleTimeString()}
-                    {m.response_time !== undefined && ` · ${m.response_time}s`}
-                  </div>
+                </div>
+                <div className={`mt-1 text-[11px] ${m.role === "user" ? "text-right mr-1" : "text-left ml-1"} text-[var(--muted)]`}>
+                  {m.timestamp && (() => { const d = new Date(m.timestamp); const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000); return ist.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true }); })()}
+                  {m.role === "assistant" && m.response_time != null && <> · {m.response_time >= 60 ? `${Math.floor(m.response_time / 60)}m ${Math.round(m.response_time % 60)}s` : `${m.response_time.toFixed(2)}s`}</>}
                 </div>
               </div>
             ))}

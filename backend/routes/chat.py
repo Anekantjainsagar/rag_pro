@@ -66,6 +66,7 @@ def get_messages(session_id: str, user: dict = Depends(get_current_user)):
             "role": m["role"],
             "content": m["content"],
             "timestamp": m["timestamp"].isoformat(),
+            "response_time_seconds": m.get("response_time_seconds"),
         })
     return {"messages": messages}
 
@@ -104,6 +105,7 @@ def send_message(session_id: str, req: SendMessageRequest, user: dict = Depends(
         "role": "assistant",
         "content": answer,
         "timestamp": assistant_now,
+        "response_time_seconds": elapsed,
     }
     db.messages.insert_one(assistant_msg)
 
