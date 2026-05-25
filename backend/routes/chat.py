@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Depends
 from pydantic import BaseModel
 from database import get_db
 from auth import get_current_user
-from routes.rag import run_rag_query
+from services.rag_service import run_rag_query, delete_session_vectors
 
 router = APIRouter(prefix="/chat", tags=["chat"])
 
@@ -51,6 +51,8 @@ def delete_session(session_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Session not found")
     db.chat_sessions.delete_one({"_id": ObjectId(session_id)})
     db.messages.delete_many({"session_id": session_id})
+    db.documents.delete_many({"session_id": session_id})
+    delete_session_vectors(session_id)
     return {"message": "Session deleted"}
 
 @router.get("/sessions/{session_id}/messages")
@@ -61,13 +63,16 @@ def get_messages(session_id: str, user: dict = Depends(get_current_user)):
         raise HTTPException(status_code=404, detail="Session not found")
     messages = []
     for m in db.messages.find({"session_id": session_id}).sort("timestamp", 1):
-        messages.append({
+        msg = {
             "id": str(m["_id"]),
             "role": m["role"],
             "content": m["content"],
             "timestamp": m["timestamp"].isoformat(),
             "response_time_seconds": m.get("response_time_seconds"),
-        })
+        }
+        if m["role"] == "assistant" and m.get("source_chunks"):
+            msg["source_chunks"] = m["source_chunks"]
+        messages.append(msg)
     return {"messages": messages}
 
 @router.post("/sessions/{session_id}/messages")
@@ -88,10 +93,13 @@ def send_message(session_id: str, req: SendMessageRequest, user: dict = Depends(
     db.messages.insert_one(user_msg)
 
     start = time.time()
+    source_chunks = []
     try:
         print(f"\n[CHAT] Session: {session_id}")
-        answer = run_rag_query(req.content, session_id=session_id)
+        result = run_rag_query(req.content, session_id=session_id)
         elapsed = round(time.time() - start, 2)
+        answer = result["answer"]
+        source_chunks = result["source_chunks"]
         print(f"\n[OLLAMA] Response ({elapsed}s): {answer[:400]}")
         print("="*60 + "\n")
     except Exception as e:
@@ -104,6 +112,7 @@ def send_message(session_id: str, req: SendMessageRequest, user: dict = Depends(
         "session_id": session_id,
         "role": "assistant",
         "content": answer,
+        "source_chunks": source_chunks,
         "timestamp": assistant_now,
         "response_time_seconds": elapsed,
     }
@@ -118,5 +127,6 @@ def send_message(session_id: str, req: SendMessageRequest, user: dict = Depends(
     return {
         "user_message": {"id": str(user_msg["_id"]), "role": "user", "content": req.content, "timestamp": now.isoformat()},
         "assistant_message": {"id": str(assistant_msg["_id"]), "role": "assistant", "content": answer, "timestamp": assistant_now.isoformat()},
+        "source_chunks": source_chunks,
         "response_time_seconds": elapsed,
     }
