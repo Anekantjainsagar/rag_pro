@@ -4,12 +4,21 @@ import { useState, useEffect, useRef, useCallback } from "react";
 import { useAuth } from "@/contexts/AuthContext";
 import { api } from "@/lib/api";
 
+type SourceChunk = {
+  filename: string;
+  page?: number;
+  char_start?: number;
+  excerpt: string;
+  score: number;
+};
+
 type Message = {
   id: string;
   role: "user" | "assistant";
   content: string;
   timestamp?: string;
   response_time?: number;
+  source_chunks?: SourceChunk[];
 };
 
 type Session = {
@@ -44,6 +53,8 @@ export default function Home() {
   const [input, setInput] = useState("");
   const [sending, setSending] = useState(false);
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [expandedChunks, setExpandedChunks] = useState<Set<string>>(new Set());
+  const [selectedChunk, setSelectedChunk] = useState<{msgId: string; chunkIdx: number} | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -63,6 +74,7 @@ export default function Home() {
       setMessages(data.messages.map((m: any) => ({
         ...m,
         response_time: m.response_time_seconds,
+        source_chunks: m.source_chunks || undefined,
       })));
     } catch {
       setMessages([]);
@@ -214,7 +226,7 @@ export default function Home() {
       setMessages((prev) => [
         ...prev.filter((m) => m.id !== "temp-user"),
         { id: data.user_message.id, role: "user", content: data.user_message.content, timestamp: data.user_message.timestamp },
-        { id: data.assistant_message.id, role: "assistant", content: data.assistant_message.content, timestamp: data.assistant_message.timestamp, response_time: data.response_time_seconds },
+        { id: data.assistant_message.id, role: "assistant", content: data.assistant_message.content, timestamp: data.assistant_message.timestamp, response_time: data.response_time_seconds, source_chunks: data.source_chunks },
       ]);
       fetchSessions();
     } catch {
@@ -457,10 +469,76 @@ export default function Home() {
                 >
                   {m.content}
                 </div>
-                <div className={`mt-1 text-[11px] ${m.role === "user" ? "text-right mr-1" : "text-left ml-1"} text-[var(--muted)]`}>
-                  {m.timestamp && (() => { const d = new Date(m.timestamp); const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000); return ist.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true }); })()}
-                  {m.role === "assistant" && m.response_time != null && <> · {m.response_time >= 60 ? `${Math.floor(m.response_time / 60)}m ${Math.round(m.response_time % 60)}s` : `${m.response_time.toFixed(2)}s`}</>}
+                <div className={`mt-1 text-[11px] flex items-center gap-2 ${m.role === "user" ? "justify-end mr-1" : "justify-start ml-1"} text-[var(--muted)]`}>
+                  <span>
+                    {m.timestamp && (() => { const d = new Date(m.timestamp); const ist = new Date(d.getTime() + 5.5 * 60 * 60 * 1000); return ist.toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit", hour12: true }); })()}
+                    {m.role === "assistant" && m.response_time != null && <> · {m.response_time >= 60 ? `${Math.floor(m.response_time / 60)}m ${Math.round(m.response_time % 60)}s` : `${m.response_time.toFixed(2)}s`}</>}
+                  </span>
+                  {m.role === "assistant" && m.source_chunks && m.source_chunks.length > 0 && (
+                    <button
+                      onClick={() => {
+                        const isOpen = expandedChunks.has(m.id);
+                        setExpandedChunks((prev) => {
+                          const next = new Set(prev);
+                          if (isOpen) next.delete(m.id); else next.add(m.id);
+                          return next;
+                        });
+                        if (isOpen) {
+                          setSelectedChunk(null);
+                          setDocPage(0);
+                        }
+                      }}
+                       className={(expandedChunks.has(m.id) ? 'text-[var(--foreground)]' : 'text-[var(--muted)] hover:text-[var(--foreground)]')}
+                      title={expandedChunks.has(m.id) ? 'Close source chunks' : 'View source chunks'}
+                    >
+                      {expandedChunks.has(m.id) ? (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M18 6L6 18"/><path d="M6 6l12 12"/>
+                        </svg>
+                      ) : (
+                        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                          <circle cx="12" cy="12" r="10"/>
+                          <path d="M12 16v-4"/>
+                          <path d="M12 8h.01"/>
+                        </svg>
+                      )}
+                    </button>
+                  )}
                 </div>
+                {m.role === "assistant" && m.source_chunks && expandedChunks.has(m.id) && (
+                  <div className="mt-1.5 flex flex-wrap gap-1.5 max-w-[75%]">
+                    {m.source_chunks.map((chunk, idx) => {
+                      const active = selectedChunk?.msgId === m.id && selectedChunk?.chunkIdx === idx;
+                      return (
+                        <div
+                          key={idx}
+                          onClick={() => {
+                            setSelectedChunk(active ? null : { msgId: m.id, chunkIdx: idx });
+                            const doc = documents.find((d) => d.filename === chunk.filename.replace("uploads/", ""));
+                            if (doc) {
+                              setViewingDoc(doc);
+                              setDocPage(chunk.page ?? 0);
+                              api.getDocumentContent(doc.id).then((data) => {
+                                setDocPages(data.pages || []);
+                              }).catch(() => setDocPages([]));
+                            }
+                          }}
+                          className={`rounded-md border px-2 py-1 text-[11px] cursor-pointer transition-colors shrink-0 ${
+                            active
+                              ? "border-white/40 bg-white/10"
+                              : "border-[var(--border)] bg-white/[0.03] hover:bg-white/10"
+                          }`}
+                        >
+                          <span className="text-[var(--muted)]">pg{chunk.page != null ? chunk.page + 1 : "—"}</span>
+                          <span className="text-[var(--foreground)] font-medium ml-1">{(chunk.score * 100).toFixed(0)}%</span>
+                          {active && (
+                            <p className="text-[var(--muted)] mt-1 leading-relaxed whitespace-pre-wrap">{chunk.excerpt}</p>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
               </div>
             ))}
             {sending && (
@@ -504,14 +582,22 @@ export default function Home() {
           <div className="flex items-center justify-between px-4 py-2 border-b border-[var(--border)]">
             <span className="text-sm font-medium truncate">{viewingDoc.filename}</span>
             <button
-              onClick={() => { setViewingDoc(null); setDocPages([]); setDocPage(0); }}
+              onClick={() => { setViewingDoc(null); setDocPages([]); setDocPage(0); setSelectedChunk(null); }}
               className="text-[var(--muted)] hover:text-[var(--foreground)] text-sm"
             >
               ✕
             </button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto px-4 py-4 text-sm text-[var(--foreground)] leading-relaxed whitespace-pre-wrap font-mono">
-            {docPages.length > 0 ? docPages[docPage] : "Loading..."}
+            {docPages.length > 0 ? (() => {
+              const pageText = docPages[docPage];
+              const chunk = selectedChunk ? messages.find(m => m.id === selectedChunk.msgId)?.source_chunks?.[selectedChunk.chunkIdx] : null;
+              if (chunk && pageText.includes(chunk.excerpt)) {
+                const parts = pageText.split(chunk.excerpt);
+                return parts.map((part, i) => i < parts.length - 1 ? [part, <mark key={i} className="bg-yellow-500/40 text-white rounded-sm">{chunk.excerpt}</mark>] : part).flat();
+              }
+              return pageText;
+            })() : "Loading..."}
           </div>
           <div className="flex items-center justify-between px-4 py-2 border-t border-[var(--border)] text-xs text-[var(--muted)]">
             <button
