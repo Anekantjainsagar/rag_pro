@@ -1,9 +1,9 @@
 import os
 from datetime import datetime, timezone
 from functools import lru_cache
-from concurrent.futures import ThreadPoolExecutor, as_completed
 
 import cohere
+import tiktoken
 from langchain_community.document_loaders import TextLoader, PyPDFLoader
 from langchain_community.embeddings import HuggingFaceEmbeddings
 from langchain_community.vectorstores import Chroma
@@ -40,11 +40,9 @@ def get_vectorstore():
 # Fetch all raw chunks from Chroma (shared)
 # ─────────────────────────────────────────
 
+@traceable(run_type="chain", name="Fetch Chroma Chunks")
 def fetch_all_chunks(session_id: str = "") -> list[Document]:
-    """
-    Pulls every stored chunk from ChromaDB once.
-    Both BM25 and vector search share this single fetch call.
-    """
+    """Pulls every stored chunk from ChromaDB once (shared by BM25 + vector)."""
     raw = get_vectorstore()._collection.get(include=["documents", "metadatas"])
     docs = [
         Document(page_content=text, metadata=meta)
@@ -58,9 +56,8 @@ def fetch_all_chunks(session_id: str = "") -> list[Document]:
 # BM25 Search
 # ─────────────────────────────────────────
 
-def bm25_search(
-    query: str, all_docs: list[Document], top_k: int = 10
-) -> list[Document]:
+@traceable(run_type="retriever", name="BM25 Search")
+def bm25_search(query: str, all_docs: list[Document], top_k: int = 10) -> list[Document]:
     if not all_docs:
         return []
 
@@ -79,9 +76,8 @@ def bm25_search(
 # Vector Search
 # ─────────────────────────────────────────
 
-def vector_search(
-    query: str, session_id: str = "", top_k: int = 10
-) -> list[Document]:
+@traceable(run_type="retriever", name="Vector Search")
+def vector_search(query: str, session_id: str = "", top_k: int = 10) -> list[Document]:
     chroma_filter = {"session_id": session_id} if session_id else None
     results = get_vectorstore().similarity_search(query, k=top_k, filter=chroma_filter)
 
@@ -93,41 +89,15 @@ def vector_search(
 # Hybrid Search — Parallel BM25 + Vector
 # ─────────────────────────────────────────
 
-def hybrid_search(
-    query: str, session_id: str = "", top_k: int = 10
-) -> list[Document]:
-    """
-    Runs BM25 and vector search in parallel using ThreadPoolExecutor.
-    Both complete simultaneously — total time ≈ max(bm25_time, vector_time)
-    instead of bm25_time + vector_time.
-    """
+@traceable(run_type="chain", name="Hybrid Search")
+def hybrid_search(query: str, session_id: str = "", top_k: int = 10) -> list[Document]:
+    """Runs BM25 then vector search sequentially (sequential to keep LangSmith trace hierarchy intact)."""
 
-    # Fetch all chunks once — shared between both searches
     all_docs = fetch_all_chunks(session_id)
 
-    bm25_results: list[Document] = []
-    vector_results: list[Document] = []
+    bm25_results = bm25_search(query, all_docs, top_k)
+    vector_results = vector_search(query, session_id, top_k)
 
-    # Submit both searches to thread pool
-    with ThreadPoolExecutor(max_workers=2) as executor:
-        futures = {
-            executor.submit(bm25_search, query, all_docs, top_k): "bm25",
-            executor.submit(vector_search, query, session_id, top_k): "vector",
-        }
-
-        for future in as_completed(futures):
-            name = futures[future]
-            try:
-                result = future.result()
-                if name == "bm25":
-                    bm25_results = result
-                else:
-                    vector_results = result
-            except Exception as e:
-                # One search failing should not kill the whole pipeline
-                print(f"[Hybrid] {name} search failed: {e}")
-
-    # Deduplicate — vector results first (semantic quality), then bm25 extras
     seen: set[str] = set()
     merged: list[Document] = []
 
@@ -145,9 +115,8 @@ def hybrid_search(
 # Cohere Reranking
 # ─────────────────────────────────────────
 
-def cohere_rerank(
-    query: str, docs: list[Document], top_n: int = 5
-) -> list[tuple[Document, float]]:
+@traceable(run_type="chain", name="Rerank Chunks")
+def cohere_rerank(query: str, docs: list[Document], top_n: int = 5) -> list[tuple[Document, float]]:
     if not COHERE_API_KEY or not docs:
         print("[Rerank] No Cohere key — using cross-encoder fallback (BAAI/bge-reranker-base)")
         from sentence_transformers import CrossEncoder
@@ -174,6 +143,37 @@ def cohere_rerank(
         print(f"  #{i+1} score={r.relevance_score:.4f} | {texts[r.index][:120]}...")
 
     return reranked
+
+
+# ─────────────────────────────────────────
+# Token estimation
+# ─────────────────────────────────────────
+
+_ENCODING = None
+
+
+def _get_encoding():
+    global _ENCODING
+    if _ENCODING is None:
+        try:
+            _ENCODING = tiktoken.get_encoding("cl100k_base")
+        except Exception:
+            _ENCODING = None
+    return _ENCODING
+
+
+def estimate_tokens(text: str) -> int:
+    enc = _get_encoding()
+    if enc:
+        return len(enc.encode(text))
+    return max(1, len(text) // 4)
+
+
+LLM_MODEL = "llama3.2:latest"
+
+# Approx $/1K tokens for local Ollama (zero, but useful to show "cost avoided")
+COST_PER_1K_INPUT = 0.0
+COST_PER_1K_OUTPUT = 0.0
 
 
 # ─────────────────────────────────────────
@@ -214,8 +214,11 @@ Question: {query}
 
 Answer:"""
 
-    llm = OllamaLLM(model="llama3.2:latest", base_url="http://localhost:11434")
+    llm = OllamaLLM(model=LLM_MODEL, base_url="http://localhost:11434")
     answer = llm.invoke(prompt)
+
+    prompt_tokens = estimate_tokens(prompt)
+    completion_tokens = estimate_tokens(answer)
 
     source_chunks = [
         {
@@ -228,13 +231,24 @@ Answer:"""
         for doc, score in final_chunks
     ]
 
-    return {"answer": answer, "source_chunks": source_chunks}
+    result = {
+        "answer": answer,
+        "source_chunks": source_chunks,
+        "usage": {
+            "prompt_tokens": prompt_tokens,
+            "completion_tokens": completion_tokens,
+            "total_tokens": prompt_tokens + completion_tokens,
+        },
+    }
+
+    return result
 
 
 # ─────────────────────────────────────────
 # Ingestion (unchanged)
 # ─────────────────────────────────────────
 
+@traceable(run_type="chain", name="Delete Session Vectors")
 def delete_session_vectors(session_id: str):
     """Delete all vector embeddings for a given session_id from ChromaDB."""
     try:
@@ -244,9 +258,8 @@ def delete_session_vectors(session_id: str):
         print(f"[ChromaDB] Error deleting vectors for session {session_id}: {e}")
 
 
-def process_and_ingest_document(
-    file_path: str, filename: str, session_id: str, user_id: str
-) -> int:
+@traceable(run_type="chain", name="Ingest Document")
+def process_and_ingest_document(file_path: str, filename: str, session_id: str, user_id: str) -> int:
     if filename.endswith(".pdf"):
         loader = PyPDFLoader(file_path)
     else:

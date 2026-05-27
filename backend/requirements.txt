@@ -4,6 +4,7 @@ langchain_community==0.4.2
 langchain_ollama==1.1.0
 langchain_text_splitters==1.1.2
 langsmith==0.8.5
+tiktoken==0.9.0
 passlib==1.7.4
 pydantic==2.13.4
 pymongo==4.17.0

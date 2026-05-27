@@ -70,6 +70,12 @@ export const api = {
 
   getDocumentContent: (id: string) => request(`/documents/${id}/content`),
 
+  getLangSmithStats: () => request("/admin/langsmith/stats"),
+
+  getLangSmithRuns: () => request("/admin/langsmith/runs"),
+
+  shareLangSmithRun: (runId: string) => request(`/admin/langsmith/share/${runId}`, { method: "POST" }),
+
   uploadDocument: (file: File, sessionId?: string) => {
     const formData = new FormData();
     formData.append("file", file);
