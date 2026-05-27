@@ -36,6 +36,16 @@ export const api = {
 
   getLoginStats: () => request("/admin/login-stats"),
 
+  getLoginAttempts: () => request("/admin/login-attempts"),
+
+  getAdminSessions: () => request("/admin/sessions"),
+
+  getAdminSessionMessages: (sessionId: string) => request(`/admin/sessions/${sessionId}/messages`),
+
+  deleteMessage: (messageId: string) => request(`/admin/messages/${messageId}`, { method: "DELETE" }),
+
+  getAdminDocuments: () => request("/admin/documents"),
+
   createSession: () => request("/chat/sessions", { method: "POST" }),
 
   listSessions: () => request("/chat/sessions"),
@@ -78,6 +88,11 @@ export const api = {
     });
   },
 };
+
+export function toUTCDate(iso: string): Date {
+  const s = iso.endsWith("Z") || iso.includes("+") ? iso : iso + "Z";
+  return new Date(s);
+}
 
 export function setToken(token: string) {
   localStorage.setItem("token", token);

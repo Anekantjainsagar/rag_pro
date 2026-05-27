@@ -253,7 +253,7 @@ def process_and_ingest_document(
         loader = TextLoader(file_path, encoding="utf-8")
 
     docs = loader.load()
-    splitter = RecursiveCharacterTextSplitter(chunk_size=1000, chunk_overlap=200, add_start_index=True)
+    splitter = RecursiveCharacterTextSplitter(chunk_size=800, chunk_overlap=150, add_start_index=True)
     chunks = splitter.split_documents(docs)
 
     for chunk in chunks:
