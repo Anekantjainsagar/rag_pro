@@ -1,17 +1,21 @@
 # RAG Chatbot
 
-A fully local, self-improving document Q&A system. It answers questions over your documents with the supporting source chunks, evaluates its own answers in the background, and fine-tunes itself with LoRA as evaluated batches accumulate.
+A fully local, self-improving document Q&A system. It answers questions over your documents with the supporting source chunks, evaluates its own answers in the background, and fine-tunes itself with LoRA when answer quality drops.
+
+## Demo
+
+<!-- Add a screenshot or GIF here, for example: ![Demo](docs/demo.gif) -->
 
 ## How it works
 
 1. **Ingestion:** takes all uploaded documents as input.
 2. **Chunking:** sliding-window chunking with overlap, so context is not lost at chunk boundaries.
 3. **Embedding:** `nomic-embed-text`, stored in ChromaDB.
-4. **Hybrid retrieval:** semantic (vector) search and syntactic (keyword) search run together, and their results are merged with Reciprocal Rank Fusion (RRF).
+4. **Hybrid retrieval:** semantic (vector) search and syntactic (BM25 keyword) search run together, and their results are merged with Reciprocal Rank Fusion (RRF).
 5. **Reranking:** the fused candidates are reranked with the Cohere reranker.
-6. **Generation:** Ollama generates the answer and returns it together with the chunks it was grounded on.
+6. **Generation:** Ollama runs Llama 3.2 (3B parameters) to generate the answer, returned together with the chunks it was grounded on.
 7. **Evaluation:** RAGAS scores each response in the background.
-8. **Fine-tuning:** after a set number of evaluated batches, LoRA fine-tuning is triggered.
+8. **Fine-tuning:** when answer quality drops below 80%, LoRA fine-tuning is triggered on the accumulated evaluated batches.
 
 ## Stack
 
@@ -19,7 +23,8 @@ A fully local, self-improving document Q&A system. It answers questions over you
 - **Backend:** FastAPI + PyMongo + LangChain
 - **Database:** MongoDB Atlas
 - **Vector Store:** ChromaDB
-- **Models:** Ollama (LLM), nomic-embed-text (embeddings), Cohere Rerank
+- **Models:** Llama 3.2 3B via Ollama (LLM), nomic-embed-text (embeddings), Cohere Rerank
+- **Retrieval:** hybrid semantic + BM25 with Reciprocal Rank Fusion
 - **Evaluation and tuning:** RAGAS, LoRA
 
 ## Results
@@ -33,8 +38,13 @@ Evaluated with RAGAS on a 20-question test set: faithfulness improved from 60% t
 - Python 3.10+
 - Node.js 20+
 - MongoDB Atlas cluster (or local MongoDB)
-- Ollama, with `nomic-embed-text` and your chosen LLM pulled
+- Ollama, with `llama3.2:3b` and `nomic-embed-text` pulled
 - A Cohere API key for reranking
+
+```bash
+ollama pull llama3.2:3b
+ollama pull nomic-embed-text
+```
 
 ### Backend
 
